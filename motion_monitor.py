@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import Deque, Optional, Tuple
+from typing import Deque, Dict, Optional, Tuple
 
 try:
     import serial
@@ -26,7 +26,7 @@ except ImportError as exc:
         "  python -m pip install -r requirements.txt"
     ) from exc
 
-from monitor_core import BulbController, parse_score
+from monitor_core import BulbController, parse_source_score
 
 
 class SerialReader(threading.Thread):
@@ -76,12 +76,16 @@ class ScoreGraph(QtWidgets.QWidget):
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
-        self.samples: Deque[Tuple[float, float]] = deque()
+        self.samples: Dict[str, Deque[Tuple[float, float]]] = {}
+        self.colors = (
+            "#4fc3f7", "#ff8a65", "#aed581", "#ba68c8",
+            "#ffd54f", "#4db6ac", "#f06292", "#90a4ae",
+        )
         self.threshold = 0.5
         self.setMinimumSize(430, 260)
 
-    def add_sample(self, timestamp: float, score: float) -> None:
-        self.samples.append((timestamp, score))
+    def add_sample(self, source: str, timestamp: float, score: float) -> None:
+        self.samples.setdefault(source, deque()).append((timestamp, score))
         self._discard_old(timestamp)
         self.update()
 
@@ -95,8 +99,9 @@ class ScoreGraph(QtWidgets.QWidget):
 
     def _discard_old(self, now: float) -> None:
         cutoff = now - self.HISTORY_SECONDS
-        while self.samples and self.samples[0][0] < cutoff:
-            self.samples.popleft()
+        for samples in self.samples.values():
+            while samples and samples[0][0] < cutoff:
+                samples.popleft()
 
     def paintEvent(self, _event: QtGui.QPaintEvent) -> None:
         painter = QtGui.QPainter(self)
@@ -109,7 +114,7 @@ class ScoreGraph(QtWidgets.QWidget):
         plot_height = max(1.0, height - top - bottom)
         now = time.monotonic()
 
-        values = [value for _, value in self.samples]
+        values = [value for samples in self.samples.values() for _, value in samples]
         upper = math.ceil(max([1.0, self.threshold, *values]) * 10.0) / 10.0
         lower = min([0.0, self.threshold, *values])
         if upper <= lower:
@@ -164,20 +169,28 @@ class ScoreGraph(QtWidgets.QWidget):
             f"threshold {self.threshold:g}",
         )
 
-        if len(self.samples) >= 2:
-            path = QtGui.QPainterPath()
-            timestamp, value = self.samples[0]
-            path.moveTo(x_position(timestamp), y_position(value))
-            for timestamp, value in list(self.samples)[1:]:
-                path.lineTo(x_position(timestamp), y_position(value))
-            painter.setPen(QtGui.QPen(QtGui.QColor("#4fc3f7"), 2))
-            painter.drawPath(path)
-        elif self.samples:
-            timestamp, value = self.samples[0]
-            painter.setPen(QtCore.Qt.PenStyle.NoPen)
-            painter.setBrush(QtGui.QColor("#4fc3f7"))
-            painter.drawEllipse(
-                QtCore.QPointF(x_position(timestamp), y_position(value)), 3, 3
+        for index, (source, samples) in enumerate(self.samples.items()):
+            color = QtGui.QColor(self.colors[index % len(self.colors)])
+            if len(samples) >= 2:
+                path = QtGui.QPainterPath()
+                timestamp, value = samples[0]
+                path.moveTo(x_position(timestamp), y_position(value))
+                for timestamp, value in list(samples)[1:]:
+                    path.lineTo(x_position(timestamp), y_position(value))
+                painter.setPen(QtGui.QPen(color, 2))
+                painter.drawPath(path)
+            elif samples:
+                timestamp, value = samples[0]
+                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawEllipse(
+                    QtCore.QPointF(x_position(timestamp), y_position(value)), 3, 3
+                )
+            painter.setFont(QtGui.QFont(self.font().family(), 8))
+            painter.setPen(color)
+            painter.drawText(
+                QtCore.QRectF(left + 4, top + 20 + (index % 4) * 15, 125, 14),
+                source,
             )
 
         title_font = QtGui.QFont(self.font())
@@ -197,7 +210,7 @@ class BulbView(QtWidgets.QWidget):
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
         self.is_on = False
-        self.setMinimumSize(190, 225)
+        self.setFixedSize(150, 180)
 
     def set_state(self, is_on: bool) -> None:
         if is_on != self.is_on:
@@ -208,7 +221,10 @@ class BulbView(QtWidgets.QWidget):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), self.palette().window())
-        center_x = self.width() / 2.0
+        scale = 0.75
+        painter.translate((self.width() - 190 * scale) / 2, (self.height() - 225 * scale) / 2)
+        painter.scale(scale, scale)
+        center_x = 95.0
 
         if self.is_on:
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
@@ -276,6 +292,7 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self.messages: "queue.Queue[Tuple[str, str]]" = queue.Queue()
         self.reader: Optional[SerialReader] = None
         self.controller = BulbController()
+        self.latest_scores: Dict[str, float] = {}
         self.last_graph_redraw = 0.0
         self._build_ui()
         self.refresh_ports()
@@ -337,7 +354,7 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         settings.addWidget(apply_button, 0, 4)
         settings.addWidget(
             QtWidgets.QLabel(
-                "Bulb turns on when Score is strictly greater than Threshold."
+                "Bulb turns on when any source score is strictly greater than Threshold."
             ),
             1,
             0,
@@ -352,12 +369,13 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         light_group = QtWidgets.QGroupBox("Virtual light")
         light_layout = QtWidgets.QVBoxLayout(light_group)
         self.bulb = BulbView()
-        self.score_label = QtWidgets.QLabel("Score: —")
-        self.score_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.score_label = QtWidgets.QLabel("Scores: —")
+        self.score_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft)
+        self.score_label.setWordWrap(True)
         self.bulb_status_label = QtWidgets.QLabel("Waiting for score data")
         self.bulb_status_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.bulb_status_label.setWordWrap(True)
-        light_layout.addWidget(self.bulb, 1)
+        light_layout.addWidget(self.bulb, 0, QtCore.Qt.AlignmentFlag.AlignHCenter)
         light_layout.addWidget(self.score_label)
         light_layout.addWidget(self.bulb_status_label)
         light_group.setFixedWidth(220)
@@ -454,13 +472,20 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
     def _handle_line(self, line: str) -> None:
         self.raw_line_label.setText(f"Serial: {line}")
         self.raw_line_label.setToolTip(line)
-        score = parse_score(line)
-        if score is None:
+        parsed = parse_source_score(line)
+        if parsed is None:
             return
+        source, score = parsed
         now = time.monotonic()
-        self.controller.observe(score, now)
-        self.graph.add_sample(now, score)
-        self.score_label.setText(f"Score: {score:.3f}")
+        self.latest_scores[source] = score
+        combined_score = max(self.latest_scores.values())
+        self.controller.observe(combined_score, now)
+        self.graph.add_sample(source, now, score)
+        self.score_label.setText(
+            "\n".join(
+                f"{vid} {value:.3f}" for vid, value in self.latest_scores.items()
+            )
+        )
         self.bulb.set_state(self.controller.is_on)
         self._update_bulb_status(now)
 

@@ -13,6 +13,17 @@ SCORE_PATTERN = re.compile(
     r"(?P<score>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)",
     re.IGNORECASE,
 )
+VID_PATTERN = re.compile(r"\bVID\s*=\s*(?P<vid>0x[0-9a-f]+|[0-9a-f]+)", re.IGNORECASE)
+
+
+def parse_source_score(line: str) -> Optional[tuple[str, float]]:
+    """Extract a source VID and finite score; use a legacy key without a VID."""
+    score = parse_score(line)
+    if score is None:
+        return None
+    match = VID_PATTERN.search(line)
+    source = match.group("vid").upper() if match else "Score"
+    return source, score
 
 
 def parse_score(line: str) -> Optional[float]:

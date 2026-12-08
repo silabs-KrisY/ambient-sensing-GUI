@@ -1,13 +1,15 @@
 # Movement Score Monitor
 
 A small cross-platform PySide6/Qt desktop application that reads NovaSense
-movement output from a serial port, graphs each `Score=` value, and drives a
-virtual light bulb. PySide6's pip wheels include the Qt runtime, so the app
-does not depend on Tkinter or on a system-installed GUI toolkit.
+movement output from a serial port, graphs each `Score=` value by source VID
+with a separate color, and drives a virtual light bulb. PySide6's pip wheels
+include the Qt runtime, so the app does not depend on Tkinter or on a
+system-installed GUI toolkit.
 
-The bulb turns on immediately when `Score > threshold`. Once scores are at or
-below the threshold, it remains on for the configured turn-off delay (5 seconds
-by default). A new above-threshold score restarts the process.
+The bulb turns on immediately when any source has `Score > threshold`. Once all
+reported source scores are at or below the threshold, it remains on for the
+configured turn-off delay (5 seconds by default). An above-threshold score
+from any source restarts the process.
 
 ## Requirements
 
@@ -41,6 +43,7 @@ The serial parser accepts lines such as:
 
 ```text
 Movement Source VID=0xFE409A17 Burst=403 Score=0.636 Event=DETECTED
+Movement Source VID=0xFEEF2033 Burst=16 Score=0.011 Event=IDLE
 ```
 
 The board's `Event=` field is displayed as part of the latest raw line but is
