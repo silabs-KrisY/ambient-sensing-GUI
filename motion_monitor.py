@@ -43,6 +43,10 @@ class SerialReader(threading.Thread):
         self.baudrate = baudrate
         self.messages = messages
         self.stop_event = threading.Event()
+        self.commands: "queue.Queue[str]" = queue.Queue()
+
+    def send_command(self, command: str) -> None:
+        self.commands.put(command)
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -53,6 +57,11 @@ class SerialReader(threading.Thread):
             connection = serial.Serial(self.port, self.baudrate, timeout=0.2)
             self.messages.put(("connected", self.port))
             while not self.stop_event.is_set():
+                try:
+                    command = self.commands.get_nowait()
+                    connection.write((command + "\r\n").encode("utf-8"))
+                except queue.Empty:
+                    pass
                 raw_line = connection.readline()
                 if raw_line:
                     line = raw_line.decode("utf-8", errors="replace").strip()
@@ -293,6 +302,7 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self.reader: Optional[SerialReader] = None
         self.controller = BulbController()
         self.latest_scores: Dict[str, float] = {}
+        self.serial_output_lines = deque(maxlen=5)
         self.last_graph_redraw = 0.0
         self._build_ui()
         self.refresh_ports()
@@ -322,6 +332,14 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self.connect_button = QtWidgets.QPushButton("Connect")
         self.connect_button.clicked.connect(self.toggle_connection)
         self.connection_label = QtWidgets.QLabel("Disconnected")
+        self.status_button = QtWidgets.QPushButton("Status")
+        self.status_button.clicked.connect(self.request_status)
+        self.start_button = QtWidgets.QPushButton("Start Measurement")
+        self.start_button.clicked.connect(self.start_plugin)
+        self.stop_button = QtWidgets.QPushButton("Stop Measurement")
+        self.stop_button.clicked.connect(self.stop_plugin)
+        self.status_box = QtWidgets.QLineEdit("Unknown")
+        self.status_box.setReadOnly(True)
         connection.addWidget(QtWidgets.QLabel("Port"), 0, 0)
         connection.addWidget(self.port_box, 0, 1)
         connection.addWidget(self.refresh_button, 0, 2)
@@ -329,6 +347,10 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         connection.addWidget(self.baud_box, 0, 4)
         connection.addWidget(self.connect_button, 0, 5)
         connection.addWidget(self.connection_label, 1, 0, 1, 6)
+        connection.addWidget(self.status_button, 2, 0)
+        connection.addWidget(self.status_box, 2, 1, 1, 5)
+        connection.addWidget(self.start_button, 3, 0)
+        connection.addWidget(self.stop_button, 3, 1)
         connection.setColumnStretch(1, 1)
         outer.addWidget(connection_group)
 
@@ -382,14 +404,14 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         content.addWidget(light_group)
         outer.addLayout(content, 1)
 
-        self.raw_line_label = QtWidgets.QLabel("Serial: —")
-        self.raw_line_label.setFrameShape(QtWidgets.QFrame.Shape.Panel)
-        self.raw_line_label.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
-        self.raw_line_label.setMargin(6)
-        self.raw_line_label.setTextInteractionFlags(
-            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        self.raw_line_output = QtWidgets.QPlainTextEdit("Serial: —")
+        self.raw_line_output.setReadOnly(True)
+        self.raw_line_output.setMaximumBlockCount(5)
+        self.raw_line_output.setVerticalScrollBarPolicy(
+            QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
-        outer.addWidget(self.raw_line_label)
+        self.raw_line_output.setFixedHeight(120)
+        outer.addWidget(self.raw_line_output)
 
     @QtCore.Slot()
     def refresh_ports(self) -> None:
@@ -461,6 +483,21 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
             widget.setEnabled(True)
 
     @QtCore.Slot()
+    def request_status(self) -> None:
+        if self.reader is not None:
+            self.reader.send_command("plugin as-zigbee status")
+
+    @QtCore.Slot()
+    def start_plugin(self) -> None:
+        if self.reader is not None:
+            self.reader.send_command("plugin as-zigbee start 0 0")
+
+    @QtCore.Slot()
+    def stop_plugin(self) -> None:
+        if self.reader is not None:
+            self.reader.send_command("plugin as-zigbee stop")
+
+    @QtCore.Slot()
     def apply_settings(self) -> None:
         now = time.monotonic()
         threshold = self.threshold_box.value()
@@ -470,8 +507,17 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self._update_bulb_status(now)
 
     def _handle_line(self, line: str) -> None:
-        self.raw_line_label.setText(f"Serial: {line}")
-        self.raw_line_label.setToolTip(line)
+        self.serial_output_lines.append(line)
+        self.raw_line_output.setPlainText("\n".join(self.serial_output_lines))
+        self.raw_line_output.verticalScrollBar().setValue(
+            self.raw_line_output.verticalScrollBar().maximum()
+        )
+        if line.startswith("AS-Zigbee CLI | status |"):
+            import re
+            state = re.search(r"\bstate=([^\s]+)", line)
+            sources = re.search(r"\bsources=(\d+)", line)
+            if state and sources:
+                self.status_box.setText(f"{state.group(1)}; sources: {sources.group(1)}")
         parsed = parse_source_score(line)
         if parsed is None:
             return
