@@ -332,7 +332,7 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self.connect_button = QtWidgets.QPushButton("Connect")
         self.connect_button.clicked.connect(self.toggle_connection)
         self.connection_label = QtWidgets.QLabel("Disconnected")
-        self.status_button = QtWidgets.QPushButton("Status")
+        self.status_button = QtWidgets.QPushButton("Get Status")
         self.status_button.clicked.connect(self.request_status)
         self.start_button = QtWidgets.QPushButton("Start Measurement")
         self.start_button.clicked.connect(self.start_plugin)
