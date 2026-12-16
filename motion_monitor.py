@@ -304,6 +304,8 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self.latest_scores: Dict[str, float] = {}
         self.serial_output_lines = deque(maxlen=5)
         self.last_graph_redraw = 0.0
+        self.status_request_deadline: Optional[float] = None
+        self.status_request_pending = False
         self._build_ui()
         self.refresh_ports()
         self.poll_timer = QtCore.QTimer(self)
@@ -489,6 +491,8 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
     @QtCore.Slot()
     def request_status(self) -> None:
         if self.reader is not None:
+            self.status_request_pending = True
+            self.status_request_deadline = time.monotonic() + 3.0
             self.reader.send_command("plugin as-zigbee status")
 
     @QtCore.Slot()
@@ -518,10 +522,11 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         )
         if line.startswith("AS-Zigbee CLI | status |"):
             import re
-            state = re.search(r"\bstate=([^\s]+)", line)
-            sources = re.search(r"\bsources=(\d+)", line)
-            if state and sources:
-                self.status_box.setText(f"{state.group(1)}; sources: {sources.group(1)}")
+            fields = re.search(r"\b(session=\S+\s+state=\S+\s+sources=\S+)", line)
+            if fields:
+                self.status_box.setText(fields.group(1))
+                self.status_request_pending = False
+                self.status_request_deadline = None
         parsed = parse_source_score(line)
         if parsed is None:
             return
@@ -554,6 +559,10 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
     @QtCore.Slot()
     def _poll(self) -> None:
         now = time.monotonic()
+        if self.status_request_pending and self.status_request_deadline is not None and now >= self.status_request_deadline:
+            self.status_box.setText("get status error")
+            self.status_request_pending = False
+            self.status_request_deadline = None
         self.controller.tick(now)
         self.bulb.set_state(self.controller.is_on)
         self._update_bulb_status(now)
@@ -566,6 +575,7 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
                 self._handle_line(payload)
             elif kind == "connected":
                 self.connection_label.setText(f"Connected to {payload}")
+                self.request_status()
             elif kind == "error":
                 self.connection_label.setText(f"Serial error: {payload}")
                 QtWidgets.QMessageBox.critical(self, "Serial connection", payload)
