@@ -338,6 +338,10 @@ class MotionMonitorWindow(QtWidgets.QMainWindow):
         self.start_button.clicked.connect(self.start_plugin)
         self.stop_button = QtWidgets.QPushButton("Stop Measurement")
         self.stop_button.clicked.connect(self.stop_plugin)
+        self.stop_button.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed,
+            QtWidgets.QSizePolicy.Policy.Fixed,
+        )
         self.status_box = QtWidgets.QLineEdit("Unknown")
         self.status_box.setReadOnly(True)
         connection.addWidget(QtWidgets.QLabel("Port"), 0, 0)
